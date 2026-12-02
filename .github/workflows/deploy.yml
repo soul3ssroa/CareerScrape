@@ -1,16 +1,16 @@
-name: Deploy to Render
+name: Selfhost
 
 on:
   push:
     branches:
-      - master
+      - selfhost
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Trigger Render deploy
+      - name: Trigger deploy
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
         run: |
