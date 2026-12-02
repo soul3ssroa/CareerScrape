@@ -520,6 +520,20 @@ ORACLECLOUD_SITES = [
 
 APPLY_SITES = ORACLECLOUD_SITES
 
+ADP_SITES = [
+    {'company': 'Penske Automotive',
+     'url': 'https://myjobs.adp.com/pagjobs/cx/job-listing'}
+]
+PAYLOCITY_SITES = [
+    {
+        'company': 'Park Bank',
+        'url': 'https://recruiting.paylocity.com/recruiting/jobs/All/94a42749-e47d-42cb-a9b7-95da7bb9fb99/Park-Bank',
+    },
+    {
+        'company': 'JB Medical Supply Co Inc',
+        'url': 'https://recruiting.paylocity.com/recruiting/jobs/All/25a080a9-3ec2-465c-80fb-7c6d7cf97c90/JB-Medical-Supply-Co-Inc',
+    },
+]
 GREENHOUSE_SITES = [
     {
         'company': 'Two Six Technologies',

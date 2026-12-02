@@ -35,6 +35,8 @@ def _all_companies():
         getattr(settings, 'GREENHOUSE_SITES', []),
         getattr(settings, 'LEVER_SITES', []),
         getattr(settings, 'ASHBY_SITES', []),
+        getattr(settings, 'ADP_SITES', []),
+        getattr(settings, 'PAYLOCITY_SITES', []),
     ]
     seen = set()
     companies = []

@@ -785,6 +785,224 @@ def scrape_apply_site(site, location_filter=None):
     return saved_urls
 
 
+def _paylocity_page_data(html):
+    match = re.search(r'window\.pageData\s*=\s*', html)
+    if not match:
+        raise ValueError('Paylocity page data was not found.')
+    data, _ = json.JSONDecoder().raw_decode(html[match.end():])
+    return data
+
+
+def _paylocity_location(job):
+    location = job.get('JobLocation') or {}
+    city = _text_value(location.get('City'))
+    state = _text_value(location.get('State'))
+    if city and state:
+        return f'{city}, {state}'
+    return (
+        city
+        or state
+        or _text_value(job.get('LocationName'))
+        or _text_value(location.get('Name'))
+    )
+
+
+def scrape_paylocity_site(site, location_filter=None):
+    company = site.get('company', 'Paylocity')
+    site_url = site.get('url', '')
+    try:
+        html = _fetch_html(site_url)
+    except (HTTPError, URLError, TimeoutError) as exc:
+        print(f'Paylocity fetch failed for {company}: {exc}')
+        return []
+
+    try:
+        page_data = _paylocity_page_data(html)
+    except (ValueError, json.JSONDecodeError) as exc:
+        print(f'Could not parse Paylocity jobs for {company}: {exc}')
+        return []
+
+    company = page_data.get('ModuleTitle') or company
+    module_id = page_data.get('ModuleId')
+    if not module_id:
+        print(f'Paylocity page is missing its module ID for {company}.')
+        return []
+
+    saved_urls = []
+    for job in page_data.get('Jobs', []):
+        job_id = job.get('JobId')
+        if not job_id:
+            continue
+
+        title = _text_value(job.get('JobTitle')) or 'Unknown Title'
+        job_url = urljoin(
+            site_url,
+            f'/Recruiting/Jobs/Details/{job_id}?moduleId={module_id}',
+        )
+        location = _paylocity_location(job)
+        posted_date = parse_posted_date(
+            _text_value(job.get('PublishedDate'))[:10]
+        )
+        description = _text_value(job.get('Description'))[:100000]
+
+        if not _job_matches_location(location, location_filter):
+            print(f"Skipped '{location_filter}' filter: {title} ({location or 'No location'})")
+            continue
+
+        try:
+            detail_html = _fetch_html(job_url)
+            detail_soup = BeautifulSoup(detail_html, 'html.parser')
+            description_meta = detail_soup.select_one(
+                'meta[property="og:description"]'
+            )
+            if description_meta and description_meta.get('content'):
+                description = BeautifulSoup(
+                    description_meta['content'], 'html.parser'
+                ).get_text(' ', strip=True)[:100000]
+        except (HTTPError, URLError, TimeoutError) as exc:
+            print(f'Paylocity detail fetch failed for {job_url}: {exc}')
+
+        saved_urls.append(_save_job_source({
+            'title': title,
+            'url': job_url,
+            'location': location,
+            'posted_date': posted_date,
+            'description': description,
+            'company': company,
+        }, 'paylocity'))
+
+    print(f'{company}: saved {len(saved_urls)} jobs.')
+    return saved_urls
+
+
+def _find_adp_job_links(driver):
+    selectors = [
+        'a[href*="/cx/job-details"]',
+        'a[href*="/job-details"]',
+        'a[href*="jobId="]',
+        'a[href*="reqId="]',
+        'a[href*="requisitionId="]',
+    ]
+    seen_urls = set()
+    jobs = []
+    for selector in selectors:
+        for element in driver.find_elements(By.CSS_SELECTOR, selector):
+            href = element.get_attribute('href')
+            title = (element.text or '').strip()
+            if not href or not title or href in seen_urls:
+                continue
+            seen_urls.add(href)
+            jobs.append((href, title, element))
+    return jobs
+
+
+def scrape_adp_site(driver, site, location_filter=None):
+    company = site.get('company', 'ADP')
+    site_url = site.get('url', '')
+    print(f'Scraping ADP: {company} ({site_url})')
+    driver.get(site_url)
+    try:
+        WebDriverWait(driver, 25).until(lambda current: _find_adp_job_links(current))
+    except TimeoutException:
+        print(f'Timeout waiting for ADP job listings on {company}.')
+        return []
+
+    listings = []
+    for job_url, title, element in _find_adp_job_links(driver):
+        location = ''
+        for container in _nearby_containers(element):
+            location_elements = container.find_elements(
+                By.CSS_SELECTOR,
+                '[class*="location"], [data-testid*="location"], [aria-label*="location"]',
+            )
+            location = next(
+                (item.text.strip() for item in location_elements if item.text.strip()),
+                '',
+            )
+            if location:
+                break
+        posted_date = find_posted_date_near_listing(element)
+        listings.append({
+            'title': title,
+            'url': job_url,
+            'location': location,
+            'posted_date': posted_date,
+            'description': '',
+            'company': company,
+        })
+
+    saved_urls = []
+    for job_data in listings:
+        driver.get(job_data['url'])
+        try:
+            WebDriverWait(driver, 10).until(
+                lambda current: current.find_element(
+                    By.TAG_NAME, 'body'
+                ).text.strip()
+            )
+        except TimeoutException:
+            print(f"Timed out loading ADP job detail: {job_data['url']}")
+            continue
+
+        for selector in (
+            'h1',
+            '[class*="job-title"]',
+            '[class*="jobTitle"]',
+        ):
+            elements = driver.find_elements(By.CSS_SELECTOR, selector)
+            detail_title = next(
+                (item.text.strip() for item in elements if item.text.strip()),
+                '',
+            )
+            if detail_title:
+                job_data['title'] = detail_title
+                break
+
+        for selector in (
+            '[class*="job-description"]',
+            '[class*="jobDescription"]',
+            '[data-testid*="description"]',
+            '[itemprop="description"]',
+        ):
+            elements = driver.find_elements(By.CSS_SELECTOR, selector)
+            description = next(
+                (item.text.strip() for item in elements if item.text.strip()),
+                '',
+            )
+            if description:
+                job_data['description'] = description[:100000]
+                break
+
+        detail_location = ''
+        for selector in (
+            '[class*="location"]',
+            '[data-testid*="location"]',
+            '[aria-label*="location"]',
+        ):
+            elements = driver.find_elements(By.CSS_SELECTOR, selector)
+            detail_location = next(
+                (item.text.strip() for item in elements if item.text.strip()),
+                '',
+            )
+            if detail_location:
+                break
+        job_data['location'] = detail_location or job_data['location']
+        job_data['posted_date'] = (
+            find_posted_date(driver) or job_data['posted_date']
+        )
+
+        if not _job_matches_location(job_data['location'], location_filter):
+            print(
+                f"Skipped '{location_filter}' filter: {job_data['title']} "
+                f"({job_data['location'] or 'No location'})"
+            )
+            continue
+        saved_urls.append(_save_job_source(job_data, 'adp'))
+
+    print(f'{company}: saved {len(saved_urls)} jobs.')
+    return saved_urls
+
+
 def scrape_all_sites(location_filter=None, source=None):
     workday_sites = getattr(settings, 'WORKDAY_SITES', []) if source in (None, 'workday') else []
     jobvite_sites = getattr(settings, 'JOBVITE_SITES', []) if source in (None, 'jobvite') else []
@@ -792,6 +1010,12 @@ def scrape_all_sites(location_filter=None, source=None):
     lever_sites = getattr(settings, 'LEVER_SITES', []) if source in (None, 'lever') else []
     ashby_sites = getattr(settings, 'ASHBY_SITES', []) if source in (None, 'ashby') else []
     apply_sites = getattr(settings, 'APPLY_SITES', []) if source in (None, 'apply') else []
+    adp_sites = getattr(settings, 'ADP_SITES', []) if source in (None, 'adp') else []
+    paylocity_sites = (
+        getattr(settings, 'PAYLOCITY_SITES', [])
+        if source in (None, 'paylocity')
+        else []
+    )
 
     seen_urls = []
     failed_sites = []
@@ -817,7 +1041,25 @@ def scrape_all_sites(location_filter=None, source=None):
         site_urls = scrape_apply_site(site, location_filter=location_filter)
         seen_urls.extend(site_urls or [])
 
+    for site in paylocity_sites:
+        site_urls = scrape_paylocity_site(site, location_filter=location_filter)
+        if site_urls:
+            seen_urls.extend(site_urls)
+        else:
+            failed_sites.append(site.get('company', 'Paylocity'))
+
     try:
+        for site in adp_sites:
+            if selenium_driver is None:
+                selenium_driver = _build_chrome_driver()
+            site_urls = scrape_adp_site(
+                selenium_driver, site, location_filter=location_filter
+            )
+            if site_urls:
+                seen_urls.extend(site_urls)
+            else:
+                failed_sites.append(site.get('company', 'ADP'))
+
         for site in workday_sites:
             site_urls = scrape_workday_site_api(site, location_filter=location_filter)
             if site_urls is None:
@@ -834,6 +1076,8 @@ def scrape_all_sites(location_filter=None, source=None):
 
     if location_filter:
         print('Skipping stale job cleanup because a location filter was used.')
+    elif source:
+        print('Skipping stale job cleanup because a source filter was used.')
     elif failed_sites:
         print(f"Skipping stale job cleanup because these sites had no results: {', '.join(failed_sites)}")
     elif seen_urls:

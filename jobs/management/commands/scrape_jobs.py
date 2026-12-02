@@ -6,7 +6,7 @@ from jobs.scraper import scrape_all_sites
 
 
 class Command(BaseCommand):
-    help = 'Scrape configured Workday sites and persist jobs to the database.'
+    help = 'Scrape configured job sites and persist jobs to the database.'
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -28,7 +28,16 @@ class Command(BaseCommand):
         parser.add_argument(
             '--source',
             default=None,
-            choices=['workday', 'jobvite', 'greenhouse', 'lever', 'ashby', 'apply'],
+            choices=[
+                'workday',
+                'jobvite',
+                'greenhouse',
+                'lever',
+                'ashby',
+                'apply',
+                'adp',
+                'paylocity',
+            ],
             help='Only scrape from this platform. Omit to scrape all.',
         )
 
